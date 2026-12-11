@@ -35,7 +35,7 @@ await fundWithFriendbot(wallet.publicKey, profile);
 
 ## Stellar SDK compatibility
 
-Version 0.6.0 targets `@stellar/stellar-sdk` 17.0.1 and Node.js 22.12+. It uses property-style XDR unions and treats byte results as `Uint8Array`. Direct consumers should review the [SDK 17 migration guide](https://github.com/someone-in-texas/Stellar-Agent/blob/main/docs/stellar-sdk-17-migration.md).
+Version 0.7.0 targets `@stellar/stellar-sdk` 17.5.0 and Node.js 22.12+. It uses property-style XDR unions and treats byte results as `Uint8Array`. Direct consumers should review the [SDK 17 migration guide](https://github.com/someone-in-texas/Stellar-Agent/blob/main/docs/stellar-sdk-17-migration.md).
 
 ## Links
 

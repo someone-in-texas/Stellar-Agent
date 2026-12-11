@@ -33,7 +33,9 @@ The other scoped packages are public so applications and agent runtimes can embe
 
 Typed direct-import examples are available in [`examples/sdk-typescript`](../examples/sdk-typescript), including Aquarius quote/preflight, core market LP preflight, and local approval request handling.
 
-The 0.6.0 packages target `@stellar/stellar-sdk` 17.0.1 and require Node.js 22.12 or newer. Direct consumers that manipulate XDR or byte values should read the [SDK 17 migration guide](stellar-sdk-17-migration.md).
+The 0.7.0 packages target `@stellar/stellar-sdk` 17.5.0 and require Node.js 22.12 or newer. Direct consumers that manipulate XDR or byte values should read the [SDK 17 migration guide](stellar-sdk-17-migration.md).
+
+The exported `@stellar-agent/core` and `@stellar-agent/policy` schemas now use Zod 4. Consumers that extend these schemas or inspect validation issues should align their Zod types and rebuild. Existing YAML policy and configuration files keep the same shape.
 
 ## Package README Preview
 
@@ -41,7 +43,7 @@ npm renders the `README.md` included in each package tarball. To preview what np
 
 ```bash
 pnpm release:pack
-tar -xOf .release/artifacts/npm/stellar-agent-cli-0.6.0.tgz package/README.md
+tar -xOf .release/artifacts/npm/stellar-agent-cli-0.7.0.tgz package/README.md
 pnpm release:verify-readmes
 ```
 

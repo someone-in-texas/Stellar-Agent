@@ -2,7 +2,7 @@
 
 ## Durable Submission Safety
 
-0.6.0 creates a spend reservation and execution intent before a guarded Mainnet agent-wallet payment is signed or submitted. The reservation counts toward daily and monthly caps until the transaction is confirmed, fails before submission, is explicitly cancelled, or is reconciled to a terminal ledger result. A timeout or missing lookup leaves it active and `safeToRetry: false`.
+The CLI reserves spend before signing or submitting a guarded Mainnet agent-wallet payment. A missing lookup leaves the reservation active and `safeToRetry: false` even after the transaction time bounds have elapsed. A transaction may have settled earlier. Once a successful payment has a durable receipt, that receipt counts toward daily and monthly caps.
 
 Local approvals expire, are atomically claimed by one execution intent, and are consumed after submission. Transaction-XDR approvals bind the exact network and transaction body; changing source, sequence, fee, operations, time bounds, or network invalidates the signature decision.
 

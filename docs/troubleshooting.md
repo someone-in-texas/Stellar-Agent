@@ -47,7 +47,7 @@ No transaction is signed or submitted. Inspect event logs under `~/.stellar-agen
 
 ## Transaction Timeout
 
-Check Horizon status, wallet funding, destination address, and transaction hash if one was returned.
+Use `stellar-agent intent list --json` to locate the original intent, then run `stellar-agent intent reconcile <id> --json`. A timeout, an incomplete response, or a hash mismatch leaves the outcome unknown. A missing lookup after expiry still cannot rule out earlier settlement. Keep the reservation in place and check the original hash with a trusted ledger provider before taking further action. Never resend a payment while its outcome is unknown.
 
 ## Fee Too Low
 

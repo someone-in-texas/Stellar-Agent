@@ -15,7 +15,7 @@ Rules:
 9. Mainnet agent-wallet spend is bounded, not safe; generic Mainnet auto-signing remains blocked.
 10. After any submitted payment or signed-XDR submission, inspect `stellar-agent receipts latest --json` and report the receipt path and transaction hash without printing secrets.
 11. Supply a stable `--idempotency-key` for durable agent jobs. Persist the returned intent id.
-12. If JSON reports `changedOnChain: "unknown"` or `safeToRetry: false`, do not resubmit. Run `stellar-agent intent reconcile <id> --json` until the outcome is terminal.
+12. If JSON reports `changedOnChain: "unknown"` or `safeToRetry: false`, do not resubmit. Run `stellar-agent intent reconcile <id> --json` until the outcome is terminal. A missing lookup after expiry or a mismatched response still leaves settlement uncertain. Keep the original intent and reservation.
 
 Direct payments:
 

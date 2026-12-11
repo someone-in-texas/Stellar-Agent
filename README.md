@@ -7,7 +7,7 @@ Build payment-capable agents on Stellar from Testnet prototypes to risk-budgeted
 
 ## Status
 
-This repository is a `0.6.0` Testnet-first release. It adds SDK 17, durable idempotent execution intents, RPC-aware transaction outcomes and reconciliation, signer capability discovery, one-use intent-bound approvals, machine-readable continuation guidance, hash-chained receipts/events, a pinned x402 facilitator adapter, and durable MPP session budgets. Mainnet local auto-signing remains blocked except for explicitly enabled, armed, risk-budgeted agent-wallet payments; other guarded Mainnet submission is limited to externally signed XDR and explicitly acknowledged real-funds contract operations.
+Stellar Agent 0.7.0 updates the Stellar SDK to 17.5.0 and strengthens transaction confirmation. Incomplete or mismatched results leave payments pending reconciliation. Confirmed payments count toward spend limits even after recovery from a timeout. CLI commands, policy files, and the Node.js 22.12 runtime minimum are unchanged.
 
 ## Safety First
 
@@ -133,7 +133,7 @@ JSON Schema files for agent/tool integrations ship with `@stellar-agent/cli` und
 Safe demo bundle commands are documented in [docs/demo-bundles.md](docs/demo-bundles.md).
 Typed direct-import examples for `@stellar-agent/defi`, `@stellar-agent/stellar`, and `@stellar-agent/freighter-bridge` live under [examples/sdk-typescript](examples/sdk-typescript).
 
-Stellar Agent 0.6.0 targets `@stellar/stellar-sdk` 17.0.1 and requires Node.js 22.12 or newer. XDR code now uses SDK 17 property-style unions and byte-returning APIs are treated as `Uint8Array`; direct package consumers should review the [SDK 17 migration guide](docs/stellar-sdk-17-migration.md).
+Stellar Agent 0.7.0 targets `@stellar/stellar-sdk` 17.5.0 and requires Node.js 22.12 or newer. XDR code now uses SDK 17 property-style unions and byte-returning APIs are treated as `Uint8Array`; direct package consumers should review the [SDK 17 migration guide](docs/stellar-sdk-17-migration.md).
 
 ## Agent Integration
 
@@ -145,11 +145,11 @@ For composable workflow examples, see [docs/agent-recipes.md](docs/agent-recipes
 
 ## Release Artifacts
 
-`v0.6.0` GitHub releases contain:
+`v0.7.0` GitHub releases contain:
 
 - npm tarballs for the scoped `@stellar-agent/*` packages.
-- `stellar-agent-codex-plugin-0.6.0.tgz`, the npm package tarball for `@stellar-agent/codex-plugin` validation tooling.
-- `stellar-agent-codex-plugin-v0.6.0.tgz`, the installable Codex plugin bundle. This tarball includes `.codex-plugin/plugin.json`, `plugin.yaml`, `plugin-manifest.json`, and the bundled skills.
+- `stellar-agent-codex-plugin-0.7.0.tgz`, the npm package tarball for `@stellar-agent/codex-plugin` validation tooling.
+- `stellar-agent-codex-plugin-v0.7.0.tgz`, the installable Codex plugin bundle. This tarball includes `.codex-plugin/plugin.json`, `plugin.yaml`, `plugin-manifest.json`, and the bundled skills.
 - `release-manifest.json` with artifact SHA-256 checksums and source commit metadata.
 
 The generated tarballs are verified by `pnpm release:preflight` through a fresh temporary install before release.

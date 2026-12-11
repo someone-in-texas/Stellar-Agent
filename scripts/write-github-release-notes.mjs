@@ -28,7 +28,7 @@ await writeFile(
     "",
     "- npm publication is queued through the separate protected `Publish npm` workflow and requires `npm-production` approval.",
     "- Testnet remains the default.",
-    "- Mainnet local auto-signing and Mainnet secret-key storage remain blocked.",
+    "- Mainnet is disabled by default. Only a separately armed, policy-approved agent wallet can sign locally. Stellar Agent does not store Mainnet secret keys.",
     ""
   ].join("\n")
 );

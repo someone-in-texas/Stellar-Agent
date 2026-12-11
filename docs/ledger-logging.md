@@ -15,6 +15,8 @@ stellar-agent intent cancel int_... --json
 
 Active reservations count against spend policy before submission and remain counted while an outcome is ambiguous. Corrupt intent state fails spend accounting closed.
 
+Reconciliation checks the expected hash, ledger number, and outcome. RPC lookups also verify the returned envelope against the selected network passphrase. Confirmed payment receipts include the reserved amount, asset, destination, and any recorded domain. Spend history also counts older reconciled payment operations without rewriting their receipt hashes.
+
 ## Integrity Chains
 
 New receipts use `stellar-agent.receipt.v2`; events use `stellar-agent.event.v2`. Each stores a SHA-256 content hash and preceding-record hash. Existing v1 receipts remain readable.

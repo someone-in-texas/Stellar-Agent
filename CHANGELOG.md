@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- Updated direct Stellar integrations to [SDK 17.5.0](https://github.com/stellar/js-stellar-sdk/releases/tag/v17.5.0), Blend to 4.0.0 with its own SDK 17.4.0, and WalletConnect Sign Client to 2.26.1. Node.js 22.12 remains the runtime minimum.
+- Added RPC request timeouts and validated the returned transaction envelope on the selected network. RPC and Horizon confirmation now require a matching hash, a valid ledger number, and an explicit outcome. Incomplete confirmations and transport failures require reconciliation.
+- Kept the local transaction hash and retry guidance authoritative when Horizon returns errors. A missing transaction after expiry keeps its spend reservation active.
+- Restored daily and monthly spend accounting for recovered payments, including historical operation-only reconciliation receipts. Existing receipt hashes stay intact.
+- Refreshed runtime and development dependencies, including Express and the test toolchain. Exported core and policy schemas now use [Zod 4](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5). TypeScript consumers extending schemas should align their Zod types. CLI syntax and YAML file formats are unchanged.
+
 ## 0.6.0
 
 - Upgraded direct Stellar dependencies to `@stellar/stellar-sdk` 17.0.1 and Node.js 22.12+, adopting property-style XDR unions and `Uint8Array` byte APIs while keeping the separately versioned Blend adapter boundary unchanged.

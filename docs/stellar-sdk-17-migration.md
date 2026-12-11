@@ -1,8 +1,8 @@
 # Stellar SDK 17 migration guide
 
-Stellar Agent 0.6.0 targets `@stellar/stellar-sdk` 17.0.1 and requires Node.js 22.12.0 or newer. The CLI JSON envelopes and command names remain stable, but direct package consumers that manipulate SDK XDR or byte values may need source changes.
+Stellar Agent 0.7.0 targets [Stellar SDK 17.5.0](https://github.com/stellar/js-stellar-sdk/releases/tag/v17.5.0) and requires Node.js 22.12.0 or newer. The CLI JSON envelopes and command names remain stable.
 
-The CLI JSON envelopes and command names do not change as part of this preparation. This notice is primarily for direct package consumers and contributors who work with Stellar SDK values.
+The following migration notes apply to consumers moving from SDK 16. Existing SDK 17 consumers should also check any injected RPC implementations. A terminal lookup must include a ledger number and the transaction envelope so the client can verify its hash on the selected network.
 
 ## What changes in SDK 17
 
@@ -35,6 +35,6 @@ Portable code should prefer `Uint8Array` operations and an environment-neutral h
 
 ## Stellar Agent boundary
 
-The 0.6.0 release has raised the engine floor, updated direct SDK dependencies, and migrated transaction envelopes, XDR parsing, liquidity-pool identifiers, and signing helpers. Deprecated `toXDR`/`fromXDR` aliases may still exist upstream, but new Stellar Agent code uses `toXdr`/`fromXdr`.
+Direct integrations use property-style XDR unions and the `toXdr` and `fromXdr` APIs. RPC calls have per-request timeouts of 30 seconds for submission, polling, and simulation, and 15 seconds for reconciliation.
 
-The Blend adapter remains a deliberately separate dependency boundary. Its SDK may retain a nested SDK 16 dependency; that does not block the direct Stellar Agent SDK 17 migration, and applications using Blend should review that adapter's dependency tree independently.
+The isolated DeFi adapter uses [Blend SDK 4.0.0](https://github.com/blend-capital/blend-sdk-js/releases/tag/v4.0.0), which pins its own copy of Stellar SDK 17.4.0. The adapter exchanges operations as base64 XDR across that boundary.
