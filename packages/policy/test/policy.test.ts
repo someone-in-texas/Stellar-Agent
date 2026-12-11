@@ -15,6 +15,21 @@ import {
 const destination = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
 describe("policy evaluation", () => {
+  it("isolates nested safety defaults between legacy policy parses", () => {
+    const { defi: _defi, market: _market, x402: _x402, ...legacy } = DEFAULT_MAINNET_POLICY;
+    const first = parsePolicyYaml(JSON.stringify(legacy));
+    first.defi.blend.enabled = true;
+    first.defi.aquarius.allowedPools.push("pool");
+    first.market.liquidity.allowedActions.push("withdraw");
+    first.x402.allowDomains.push("example.org");
+    const second = parsePolicyYaml(JSON.stringify(legacy));
+    expect(second.defi.blend).toMatchObject({ enabled: false, requireSimulation: true });
+    expect(second.defi.aquarius).toMatchObject({ allowedPools: [], requireSlippageBounds: true });
+    expect(second.market.liquidity).toMatchObject({ allowedActions: [], requirePriceBounds: true });
+    expect(second.x402).toMatchObject({ allowDomains: [], bindPaymentToUrl: true, denyRedirectPaymentChanges: true });
+    expect(second.approval.allowMainnetAgentWalletAutosign).toBe(false);
+  });
+
   it("allows a small Testnet XLM payment", () => {
     const decision = evaluatePaymentRequest(DEFAULT_TESTNET_POLICY, {
       destination,

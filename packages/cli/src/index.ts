@@ -1353,7 +1353,7 @@ function addTransactionCommands(program: Command): void {
               }
             });
           }
-          let executionIntent = await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "approved");
+          await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "approved");
           const { submitTransactionXdr } = await import("@stellar-agent/stellar");
           let transaction;
           try {
@@ -1361,15 +1361,13 @@ function addTransactionCommands(program: Command): void {
               xdr: options.xdr,
               profile,
               allowRealFunds: profile.realFunds,
-              lifecycle: intentLifecycle(context, intent.id, (next) => {
-                executionIntent = next;
-              })
+              lifecycle: intentLifecycle(context, intent.id)
             });
           } catch (error) {
             await failUnsubmittedIntent(context, intent.id, error);
             throw error;
           }
-          executionIntent = await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "confirmed", { outcome: { changedOnChain: true, safeToRetry: false } });
+          let executionIntent = await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "confirmed", { outcome: { changedOnChain: true, safeToRetry: false } });
           await appendEvent(join(context.config.storage.logsDir, "events.jsonl"), {
             event: "transaction_confirmed",
             status: "signed_xdr_submitted",
@@ -6019,7 +6017,6 @@ async function sendMainnetAgentWalletPayment(
       destination: request.destination
     }
   });
-  let executionIntent = intent;
   if (!created) {
     if (intent.status === "confirmed") return { intent, idempotentReplay: true, receiptPath: intent.receiptPath };
     if (["signed", "submitted", "confirmation_unknown"].includes(intent.status)) {
@@ -6045,7 +6042,7 @@ async function sendMainnetAgentWalletPayment(
   }
   const policyDecision = evaluatePaymentRequest(policy, request, history);
   if (options.dryRun) {
-    executionIntent = await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "cancelled", {
+    const executionIntent = await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "cancelled", {
       spendReservation: { ...intent.spendReservation!, active: false },
       outcome: { changedOnChain: false, safeToRetry: true, reason: "dry_run" }
     });
@@ -6059,11 +6056,11 @@ async function sendMainnetAgentWalletPayment(
     };
   }
   await assertMainnetAgentWalletPaymentAllowed(context, request, intent.id);
-  executionIntent = intent.status === "policy_checked" || intent.status === "approved"
-    ? intent
-    : await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "policy_checked", {
-        policy: { status: policyDecision.status, matchedRules: policyDecision.matchedRules }
-      });
+  if (intent.status !== "policy_checked" && intent.status !== "approved") {
+    await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "policy_checked", {
+      policy: { status: policyDecision.status, matchedRules: policyDecision.matchedRules }
+    });
+  }
   if (policyDecision.status === "denied") {
     await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "denied", {
       spendReservation: { ...intent.spendReservation!, active: false },
@@ -6085,8 +6082,8 @@ async function sendMainnetAgentWalletPayment(
     });
   }
   const autosign = await assertMainnetAgentWalletAutosignPayment(context, request, options, intent.id);
-  executionIntent = await claimExecutionIntent(context.config.storage.intentsDir, intent.id);
-  executionIntent = await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "approved");
+  await claimExecutionIntent(context.config.storage.intentsDir, intent.id);
+  let executionIntent = await transitionExecutionIntent(context.config.storage.intentsDir, intent.id, "approved");
   const { sendPayment } = await import("@stellar-agent/stellar");
   let transaction;
   try {
@@ -6903,7 +6900,7 @@ async function writeSubmittedXdrReceipt(
   return receiptPath;
 }
 
-function intentLifecycle(context: CliContext, intentId: string, setIntent: (intent: Awaited<ReturnType<typeof readExecutionIntent>>) => void) {
+function intentLifecycle(context: CliContext, intentId: string, setIntent?: (intent: Awaited<ReturnType<typeof readExecutionIntent>>) => void) {
   return {
     onBuilt: async (built: { hash: string; signedXdr: string; source?: string; sequence?: string; expiresAt?: string }) => {
       const next = await transitionExecutionIntent(context.config.storage.intentsDir, intentId, "signed", {
@@ -6917,7 +6914,7 @@ function intentLifecycle(context: CliContext, intentId: string, setIntent: (inte
         },
         outcome: { changedOnChain: false, safeToRetry: false }
       });
-      setIntent(next);
+      setIntent?.(next);
     },
     onSubmission: async (attempt: { transport: "rpc" | "horizon"; endpoint: string; status: string; detail?: unknown }) => {
       const next = await updateExecutionIntent(context.config.storage.intentsDir, intentId, (current) => ({
@@ -6928,7 +6925,7 @@ function intentLifecycle(context: CliContext, intentId: string, setIntent: (inte
         },
         outcome: { changedOnChain: "unknown", safeToRetry: false }
       }));
-      setIntent(next);
+      setIntent?.(next);
     }
   };
 }

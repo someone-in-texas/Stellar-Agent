@@ -13,10 +13,10 @@
     "@stellar-agent/ledger-logger": "workspace:*",
     "@stellar-agent/policy": "workspace:*",
     "@stellar-agent/x402-client": "workspace:*",
-    "express": "^5.2.1"
+    "express": "^5.3.0"
   },
   "devDependencies": {
-    "tsx": "^4.23.1",
-    "vitest": "^3.1.4"
+    "tsx": "^4.23.15",
+    "vitest": "^4.1.12"
   }
 }

@@ -92,15 +92,7 @@ const defiPolicySchema = z
         minimumHealthFactor: z.number().positive().default(1.25),
         requireSimulation: z.boolean().default(true)
       })
-      .default({
-        enabled: false,
-        allowedPools: [],
-        allowedRequestTypes: [],
-        maxBorrowValue: "0",
-        maxProtocolExposureValue: "0",
-        minimumHealthFactor: 1.25,
-        requireSimulation: true
-      }),
+      .prefault({}),
     aquarius: z
       .object({
         enabled: z.boolean().default(false),
@@ -110,34 +102,9 @@ const defiPolicySchema = z
         maxNominalExposure: z.string().min(1).default("0"),
         requireSlippageBounds: z.boolean().default(true)
       })
-      .default({
-        enabled: false,
-        allowedPools: [],
-        allowedAssets: [],
-        allowedActions: [],
-        maxNominalExposure: "0",
-        requireSlippageBounds: true
-      })
+      .prefault({})
   })
-  .default({
-    blend: {
-      enabled: false,
-      allowedPools: [],
-      allowedRequestTypes: [],
-      maxBorrowValue: "0",
-      maxProtocolExposureValue: "0",
-      minimumHealthFactor: 1.25,
-      requireSimulation: true
-    },
-    aquarius: {
-      enabled: false,
-      allowedPools: [],
-      allowedAssets: [],
-      allowedActions: [],
-      maxNominalExposure: "0",
-      requireSlippageBounds: true
-    }
-  });
+  .prefault({});
 
 const marketLiquidityActionSchema = z.enum(["deposit", "withdraw"]);
 
@@ -152,25 +119,9 @@ const marketPolicySchema = z
         maxPoolExposureValue: z.string().min(1).default("0"),
         requirePriceBounds: z.boolean().default(true)
       })
-      .default({
-        enabled: false,
-        allowedPools: [],
-        allowedAssets: [],
-        allowedActions: [],
-        maxPoolExposureValue: "0",
-        requirePriceBounds: true
-      })
+      .prefault({})
   })
-  .default({
-    liquidity: {
-      enabled: false,
-      allowedPools: [],
-      allowedAssets: [],
-      allowedActions: [],
-      maxPoolExposureValue: "0",
-      requirePriceBounds: true
-    }
-  });
+  .prefault({});
 
 export const policySchema = z.object({
   version: z.literal(1),
@@ -199,13 +150,7 @@ export const policySchema = z.object({
       bindPaymentToUrl: z.boolean().default(true),
       denyRedirectPaymentChanges: z.boolean().default(true)
     })
-    .default({
-      enabled: false,
-      allowDomains: [],
-      maxPricePerRequest: "1 XLM",
-      bindPaymentToUrl: true,
-      denyRedirectPaymentChanges: true
-    }),
+    .prefault({}),
   safety: z
     .object({
       simulationRequired: z.boolean().default(false),

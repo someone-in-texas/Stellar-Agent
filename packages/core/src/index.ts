@@ -874,6 +874,7 @@ export const mainnetAgentWalletConfigSchema = z.object({
       updatedAt: z.string().datetime(),
       source: z.literal("receipts"),
       assets: z.record(
+        z.string(),
         z.object({
           dailyTotal: z.string().optional(),
           monthlyTotal: z.string().optional(),
@@ -898,7 +899,7 @@ export const mainnetAgentWalletConfigSchema = z.object({
 export const configSchema = z.object({
   version: z.literal(1),
   activeProfile: z.enum(["testnet", "mainnet", "local"]),
-  profiles: z.record(networkProfileSchema),
+  profiles: z.record(z.string(), networkProfileSchema),
   storage: storageConfigSchema,
   mainnetAgentWallet: mainnetAgentWalletConfigSchema.optional(),
   output: z.object({

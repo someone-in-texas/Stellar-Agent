@@ -38,6 +38,6 @@
     "@stellar-agent/core": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.15.24"
+    "@types/node": "^22.20.8"
   }
 }

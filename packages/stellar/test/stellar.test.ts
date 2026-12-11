@@ -156,6 +156,7 @@ describe("stellar operations", () => {
           name: "mainnet",
           network: "public",
           networkPassphrase: Networks.PUBLIC,
+          horizonUrl: null,
           realFunds: true
         },
         allowRealFunds: true

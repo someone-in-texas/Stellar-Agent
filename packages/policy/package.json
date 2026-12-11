@@ -33,7 +33,7 @@
   },
   "dependencies": {
     "@stellar-agent/core": "workspace:*",
-    "yaml": "^2.7.1",
-    "zod": "^3.25.46"
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   }
 }

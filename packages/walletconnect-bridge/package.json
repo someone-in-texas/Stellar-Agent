@@ -33,9 +33,9 @@
   },
   "dependencies": {
     "@stellar-agent/core": "workspace:*",
-    "@walletconnect/sign-client": "^2.23.10"
+    "@walletconnect/sign-client": "^2.26.1"
   },
   "devDependencies": {
-    "@types/node": "^22.15.24"
+    "@types/node": "^22.20.8"
   }
 }

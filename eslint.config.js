@@ -5,7 +5,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    ignores: ["**/dist/**", "**/coverage/**", "node_modules/**", "pnpm-lock.yaml"]
+    ignores: [".release/**", "**/dist/**", "**/coverage/**", "node_modules/**", "pnpm-lock.yaml"]
   },
   {
     files: ["**/*.ts"],

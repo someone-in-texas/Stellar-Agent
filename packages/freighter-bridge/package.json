@@ -33,9 +33,9 @@
   },
   "dependencies": {
     "@stellar-agent/core": "workspace:*",
-    "@stellar/stellar-sdk": "17.0.1"
+    "@stellar/stellar-sdk": "17.5.0"
   },
   "devDependencies": {
-    "@types/node": "^22.15.24"
+    "@types/node": "^22.20.8"
   }
 }
