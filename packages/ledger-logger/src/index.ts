@@ -646,6 +646,19 @@ export async function verifyReceiptChain(receiptsDir: string): Promise<{ valid: 
   return { valid: true, receipts: receipts.length, latestHash: cursor.integrity!.contentHash };
 }
 
+// Older reconciliations recorded payment fields only on the operation.
+// Interpret them after integrity verification without changing the receipt chain.
+function receiptSpend(receipt: PaymentReceipt) {
+  if (receipt.payment) return receipt.payment;
+  const op = receipt.operation;
+  if (!receipt.intentId || !receipt.command.endsWith(" (reconciled)") || !op ||
+      !["payment", "x402.payment", "mpp.payment"].includes(op.type)) return;
+  if (!op.amount || !op.asset || !op.destination) {
+    throw new StellarAgentError({ code: "CONFIG_INVALID", message: "Reconciled payment receipt is incomplete." });
+  }
+  return { amount: op.amount, asset: op.asset, destination: op.destination, domain: undefined };
+}
+
 export async function spendHistoryFromReceipts(receiptsDir: string, options: ReceiptSpendHistoryOptions = {}): Promise<ReceiptSpendHistory> {
   try {
     const paths = await listReceipts(receiptsDir);
@@ -659,16 +672,18 @@ export async function spendHistoryFromReceipts(receiptsDir: string, options: Rec
 
     for (const path of paths) {
       const receipt = await readReceipt(path);
-      if (!receipt.payment || receipt.transaction.successful !== true || receipt.policyDecision.status === "denied") {
+      if (receipt.transaction.successful !== true || receipt.policyDecision.status === "denied") {
         continue;
       }
       if (options.profile && receipt.profile !== options.profile) continue;
-      if (options.asset && receipt.payment.asset.toUpperCase() !== options.asset.toUpperCase()) continue;
+      const payment = receiptSpend(receipt);
+      if (!payment) continue;
+      if (options.asset && payment.asset.toUpperCase() !== options.asset.toUpperCase()) continue;
 
-      knownRecipients.add(receipt.payment.destination);
-      if (receipt.payment.domain) knownDomains.add(receipt.payment.domain);
+      knownRecipients.add(payment.destination);
+      if (payment.domain) knownDomains.add(payment.domain);
 
-      const stroops = parseAmount(receipt.payment.amount, receipt.payment.asset).stroops;
+      const stroops = parseAmount(payment.amount, payment.asset).stroops;
       if (receipt.createdAt.startsWith(dayPrefix)) dailyStroops += stroops;
       if (receipt.createdAt.startsWith(monthPrefix)) monthlyStroops += stroops;
     }

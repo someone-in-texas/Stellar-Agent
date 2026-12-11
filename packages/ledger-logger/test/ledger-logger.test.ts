@@ -161,6 +161,24 @@ describe("ledger logger", () => {
     expect(receipt.operation).toMatchObject({ type: "trustline.add", account: "merchant" });
   });
 
+  it("counts historical reconciled operations without rewriting receipts or counting unrelated operations", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "stellar-agent-"));
+    for (const type of ["payment", "x402.payment", "mpp.payment", "trustline.add"]) {
+      await writeReceipt(dir, {
+        command: "pay send (reconciled)", intentId: `int_${type}`, profile: "testnet",
+        networkPassphrase: "Test SDF Network ; September 2015", realFunds: false,
+        operation: { type, destination: "merchant", amount: "1", asset: "XLM" },
+        policyDecision: { status: "allowed", matchedRules: ["policy_allowed"] },
+        transaction: { hash: type, successful: true }
+      });
+    }
+    const before = await verifyReceiptChain(dir);
+    expect(await spendHistoryFromReceipts(dir)).toMatchObject({
+      dailyTotal: "3.0000000", monthlyTotal: "3.0000000", knownRecipients: ["merchant"]
+    });
+    expect(await verifyReceiptChain(dir)).toEqual(before);
+  });
+
   it("computes spend history from successful non-denied payment receipts", async () => {
     const dir = await mkdtemp(join(tmpdir(), "stellar-agent-"));
     await writeReceipt(dir, {
