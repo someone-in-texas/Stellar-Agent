@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { continuationForError, serializeError } from "@stellar-agent/core";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +25,7 @@ import {
   preflightLiquidityPoolDeposit,
   parseStellarCliTransactionHash,
   readContractWithStellarCli,
+  reconcileTransaction,
   resolveClaimableBalanceClaimants,
   restoreContractWithStellarCli,
   sendPaymentBatch,
@@ -527,6 +529,7 @@ describe("stellar operations", () => {
     let requestedUrl = "";
     let requestedBody = "";
     const signedXdr = signedTestTransactionXdr();
+    const hash = transactionHash(signedXdr);
     const result = await submitTransactionXdr({
       xdr: signedXdr,
       profile: testnetProfile(),
@@ -535,7 +538,7 @@ describe("stellar operations", () => {
         requestedBody = String(init?.body);
         return new Response(
           JSON.stringify({
-            hash: "abc123",
+            hash,
             ledger: 456,
             successful: true,
             fee_charged: "100"
@@ -547,7 +550,7 @@ describe("stellar operations", () => {
     expect(requestedUrl).toBe("https://horizon-testnet.stellar.org/transactions");
     expect(requestedBody).toBe(`tx=${encodeURIComponent(signedXdr)}`);
     expect(result).toEqual({
-      hash: "abc123",
+      hash,
       ledger: 456,
       successful: true,
       feeCharged: "100",
@@ -557,15 +560,17 @@ describe("stellar operations", () => {
 
   it("polls Horizon when signed transaction submission returns an unconfirmed hash", async () => {
     const requests: string[] = [];
+    const signedXdr = signedTestTransactionXdr();
+    const hash = transactionHash(signedXdr);
     const result = await submitTransactionXdr({
-      xdr: signedTestTransactionXdr(),
+      xdr: signedXdr,
       profile: testnetProfile(),
       fetchImpl: async (input) => {
         requests.push(String(input));
-        if (requests.length === 1) return new Response(JSON.stringify({ hash: "abc123" }));
+        if (requests.length === 1) return new Response(JSON.stringify({ hash }));
         return new Response(
           JSON.stringify({
-            hash: "abc123",
+            hash,
             ledger: 456,
             successful: true,
             fee_charged: "200"
@@ -574,9 +579,9 @@ describe("stellar operations", () => {
       }
     });
 
-    expect(requests).toEqual(["https://horizon-testnet.stellar.org/transactions", "https://horizon-testnet.stellar.org/transactions/abc123"]);
+    expect(requests).toEqual(["https://horizon-testnet.stellar.org/transactions", `https://horizon-testnet.stellar.org/transactions/${hash}`]);
     expect(result).toEqual({
-      hash: "abc123",
+      hash,
       ledger: 456,
       successful: true,
       feeCharged: "200",
@@ -618,6 +623,7 @@ describe("stellar operations", () => {
   it("submits signed transaction XDR on real-funds profiles when explicitly allowed", async () => {
     let requestedUrl = "";
     const signedXdr = signedPaymentXdrFixture();
+    const hash = transactionHash(signedXdr, Networks.PUBLIC);
     const result = await submitTransactionXdr({
       xdr: signedXdr,
       profile: {
@@ -633,7 +639,7 @@ describe("stellar operations", () => {
         requestedUrl = String(input);
         return new Response(
           JSON.stringify({
-            hash: "mainnet123",
+            hash,
             ledger: 789,
             successful: true,
             fee_charged: "100"
@@ -643,7 +649,7 @@ describe("stellar operations", () => {
     });
 
     expect(requestedUrl).toBe("https://horizon.stellar.org/transactions");
-    expect(result).toMatchObject({ hash: "mainnet123", ledger: 789, successful: true });
+    expect(result).toMatchObject({ hash, ledger: 789, successful: true });
   });
 
   it("rejects unsigned transaction XDR on real-funds profiles", async () => {
@@ -711,6 +717,10 @@ describe("stellar operations", () => {
     }
   });
 });
+
+function transactionHash(xdr: string, network: string = Networks.TESTNET) {
+  return Buffer.from(TransactionBuilder.fromXdr(xdr, network).hash()).toString("hex");
+}
 
 function signedTestTransactionXdr(): string {
   const source = Keypair.random();
@@ -843,3 +853,100 @@ async function fakeStellarBinary(): Promise<string> {
   await writeFile(binary, '#!/bin/sh\necho fake-stellar "$@"\n', { mode: 0o755 });
   return binary;
 }
+
+describe("ledger confirmation", () => {
+  const xdr = signedTestTransactionXdr();
+  const hash = transactionHash(xdr);
+  const other = signedTestTransactionXdr();
+  const horizon = { ...testnetProfile(), rpcUrl: null };
+  const rpcOnly = { ...testnetProfile(), horizonUrl: null };
+  const unknown = { hash, changedOnChain: "unknown", safeToRetry: false };
+  const success = { status: "SUCCESS", txHash: hash, ledger: 456, envelopeXdr: TransactionBuilder.fromXdr(xdr, Networks.TESTNET).toEnvelope() };
+
+  it.each([
+    {},
+    { hash, successful: "false", ledger: 123 },
+    { hash: transactionHash(other), successful: true, ledger: 123 },
+    { hash, successful: true, ledger: 0 },
+    { hash, successful: false, ledger: 1.5 },
+    { hash, ledger: 123 }
+  ])("leaves incomplete or unrelated Horizon results unresolved (%#)", async (record) => {
+    const fetchImpl = vi.fn(async () => Response.json(record));
+    await expect(reconcileTransaction({ hash, profile: horizon, fetchImpl })).resolves.toMatchObject({ ...unknown, status: "unknown" });
+    fetchImpl.mockResolvedValueOnce(Response.json({ hash }));
+    await expect(submitTransactionXdr({ xdr, fetchImpl })).rejects.toMatchObject({ code: "TRANSACTION_TIMEOUT", details: unknown });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("never follows a different hash or records it as the submission", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ hash: transactionHash(other), ledger: 123, successful: true }));
+    const onSubmission = vi.fn();
+    await expect(submitTransactionXdr({ xdr, fetchImpl, lifecycle: { onSubmission } })).rejects.toMatchObject({ details: unknown });
+    expect(onSubmission).toHaveBeenCalledWith(expect.objectContaining({ hash, status: "transport_unknown" }));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores retry instructions and identity fields from Horizon errors", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({
+      hash: transactionHash(other), intentId: "untrusted", changedOnChain: false, safeToRetry: true,
+      extras: { result_codes: { transaction: "tx_bad_seq" } }
+    }, { status: 400 }));
+    const error = await submitTransactionXdr({ xdr, fetchImpl }).then(() => { throw new Error("expected rejection"); }, serializeError);
+    expect(error).toMatchObject({ code: "TRANSACTION_SUBMIT_FAILED", details: { httpStatus: 400, resultCodes: { transaction: "tx_bad_seq" } } });
+    const continuation = continuationForError(error);
+    expect(continuation).toMatchObject({ transactionHash: hash, safeToRetry: false, changedOnChain: "unknown", nextActions: ["intent.reconcile"] });
+    expect(continuation).not.toHaveProperty("intentId");
+  });
+
+  it("handles unreadable bodies and gateway timeouts without resubmitting", async () => {
+    const unreadable = Response.json({ hash });
+    await unreadable.text();
+    for (const response of [new Response("bad gateway", { status: 504 }), new Response("invalid"), unreadable]) {
+      const fetchImpl = vi.fn(async () => response);
+      await expect(submitTransactionXdr({ xdr, fetchImpl })).rejects.toMatchObject({ code: "TRANSACTION_TIMEOUT", details: unknown });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([true, false])("reconciles explicit Horizon success=%s after RPC is unavailable", async (successful) => {
+    const rpcServer = { getTransaction: vi.fn().mockRejectedValue(new Error("offline")) };
+    const fetchImpl = vi.fn(async () => Response.json({ hash, successful, ledger: 123 }));
+    await expect(reconcileTransaction({ hash, rpcServer, fetchImpl })).resolves.toMatchObject({
+      status: successful ? "confirmed" : "failed", ledger: 123, changedOnChain: true, safeToRetry: false, transport: "horizon"
+    });
+  });
+
+  it.each(["PENDING", "DUPLICATE"])("checks the returned envelope after RPC %s", async (status) => {
+    const rpcServer = { sendTransaction: vi.fn().mockResolvedValue({ status, hash }), pollTransaction: vi.fn().mockResolvedValue(success), getTransaction: vi.fn() };
+    await expect(submitTransactionXdr({ xdr, rpcServer })).resolves.toEqual({ hash, successful: true, ledger: 456, transport: "rpc" });
+    expect(rpcServer.pollTransaction).toHaveBeenCalledWith(hash, expect.any(Object));
+    expect(rpcServer.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the local hash on RPC mismatch or poll failure", async () => {
+    const rpcServer = {
+      sendTransaction: vi.fn().mockResolvedValueOnce({ status: "PENDING", hash: transactionHash(other) }).mockResolvedValue({ status: "PENDING", hash }),
+      pollTransaction: vi.fn().mockRejectedValue(new Error("offline")),
+      getTransaction: vi.fn()
+    };
+    await expect(submitTransactionXdr({ xdr, rpcServer })).rejects.toMatchObject({ details: unknown });
+    expect(rpcServer.pollTransaction).not.toHaveBeenCalled();
+    await expect(submitTransactionXdr({ xdr, rpcServer })).rejects.toMatchObject({ details: unknown });
+    expect(rpcServer.pollTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires the expected envelope, network, and ledger for RPC success and failure", async () => {
+    const rpcServer = { getTransaction: vi.fn() };
+    for (const status of ["SUCCESS", "FAILED"]) {
+      for (const mismatch of [{ envelopeXdr: TransactionBuilder.fromXdr(other, Networks.TESTNET).toEnvelope() }, { txHash: transactionHash(other) }, { ledger: -1 }]) {
+        rpcServer.getTransaction.mockResolvedValue({ ...success, status, ...mismatch });
+        await expect(reconcileTransaction({ hash, profile: rpcOnly, rpcServer })).resolves.toMatchObject({ ...unknown, status: "unknown" });
+      }
+      rpcServer.getTransaction.mockResolvedValue({ ...success, status });
+      await expect(reconcileTransaction({ hash, profile: { ...rpcOnly, networkPassphrase: Networks.PUBLIC }, rpcServer })).resolves.toMatchObject({ ...unknown, status: "unknown" });
+      await expect(reconcileTransaction({ hash, profile: rpcOnly, rpcServer })).resolves.toMatchObject({
+        status: status === "SUCCESS" ? "confirmed" : "failed", ledger: 456, changedOnChain: true, safeToRetry: false
+      });
+    }
+  });
+});

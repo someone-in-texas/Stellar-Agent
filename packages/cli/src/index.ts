@@ -2242,19 +2242,6 @@ function addIntentCommands(program: Command): void {
               lastReconciledAt: new Date().toISOString()
             }
           });
-        } else if (reconciliation.status === "not_found" && updated.transaction?.expiresAt !== undefined && Date.parse(updated.transaction.expiresAt) < Date.now()) {
-          updated = await transitionExecutionIntent(context.config.storage.intentsDir, id, "expired", {
-            ...(updated.spendReservation ? { spendReservation: { ...updated.spendReservation, active: false } } : {}),
-            outcome: {
-              changedOnChain: false,
-              safeToRetry: false,
-              reason: "transaction_expired_not_found"
-            },
-            submission: {
-              attempts: updated.submission?.attempts ?? [],
-              lastReconciledAt: new Date().toISOString()
-            }
-          });
         } else if (updated.status !== "confirmation_unknown") {
           updated = await transitionExecutionIntent(context.config.storage.intentsDir, id, "confirmation_unknown", {
             outcome: {
@@ -2347,6 +2334,12 @@ async function writeReconciledIntentReceipt(context: CliContext, intent: Awaited
   if (existing) {
     return updateExecutionIntent(context.config.storage.intentsDir, intent.id, (current) => ({ ...current, receiptPath: existing.path }));
   }
+  const reservation = intent.spendReservation;
+  const source = intent.operation.source ?? intent.transaction?.source;
+  const destination = reservation?.destination ?? intent.operation.destination;
+  if (reservation && (!source || !destination)) {
+    throw new StellarAgentError({ code: "CONFIG_INVALID", message: "A reserved payment is missing its source or destination. Its spend remains reserved." });
+  }
   const eventLog = join(context.config.storage.logsDir, "events.jsonl");
   const { path } = await writeReceipt(context.config.storage.receiptsDir, {
     command: `${intent.command} (reconciled)`,
@@ -2354,6 +2347,15 @@ async function writeReconciledIntentReceipt(context: CliContext, intent: Awaited
     networkPassphrase: intent.network.passphrase,
     realFunds: intent.network.realFunds,
     operation: intent.operation,
+    ...(reservation && source && destination ? {
+      payment: {
+        source,
+        destination,
+        asset: reservation.asset,
+        amount: reservation.amount,
+        ...(reservation.domain === undefined ? {} : { domain: reservation.domain })
+      }
+    } : {}),
     policyDecision: {
       status: intent.policy?.status ?? "allowed",
       matchedRules: intent.policy?.matchedRules ?? ["reconciled_intent"]
@@ -5645,16 +5647,17 @@ async function addBlendTrustline(context: CliContext, options: { asset: string; 
 }
 
 async function loadSpendHistory(context: CliContext, request: PaymentRequest, excludeIntentId?: string) {
-  const history = await spendHistoryFromReceipts(context.config.storage.receiptsDir, {
-    profile: request.network,
-    asset: request.asset
-  });
+  // Read reservations first so a concurrent receipt handoff cannot hide a spend from both reads.
   const reservations = (
     await activeSpendReservations(context.config.storage.intentsDir, {
       profile: request.network,
       asset: request.asset
     })
   ).filter((reservation) => reservation.intentId !== excludeIntentId);
+  const history = await spendHistoryFromReceipts(context.config.storage.receiptsDir, {
+    profile: request.network,
+    asset: request.asset
+  });
   const reserved = reservations.reduce((total, reservation) => total + parseAmount(reservation.amount, request.asset).stroops, 0n);
   if (reserved === 0n) return history;
   const addReserved = (value?: string) => formatStroops((value && !/^0(?:\.0+)?$/.test(value) ? parseAmount(value, request.asset).stroops : 0n) + reserved);

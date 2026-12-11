@@ -88,7 +88,7 @@ export async function enforceSorobanTransaction(args: { transactionXdr: string; 
     });
   }
   const transaction = parseTransactionXdr(args.transactionXdr, profile.networkPassphrase);
-  const server = args.rpcServer ?? new rpc.Server(profile.rpcUrl!);
+  const server = args.rpcServer ?? new rpc.Server(profile.rpcUrl!, { timeout: 30_000 });
   const simulation = await server.simulateTransaction(transaction);
   if (!rpc.Api.isSimulationSuccess(simulation)) {
     throw new StellarAgentError({
@@ -869,38 +869,25 @@ export async function submitTransactionXdr(args: { xdr: string; profile?: Networ
         message: "RPC is not configured for this profile."
       });
     }
-    const server = args.rpcServer ?? new rpc.Server(profile.rpcUrl!);
+    const server = args.rpcServer ?? new rpc.Server(profile.rpcUrl!, { timeout: 30_000 });
     const endpoint = profile.rpcUrl ?? "injected-rpc";
     let response: Awaited<ReturnType<typeof server.sendTransaction>>;
     try {
       response = await server.sendTransaction(transaction);
-    } catch (error) {
-      await args.lifecycle?.onSubmission?.({
-        hash: transactionHash,
-        transport: "rpc",
-        endpoint,
-        status: "transport_unknown",
-        detail: String(error)
-      });
-      throw new StellarAgentError({
-        code: "TRANSACTION_TIMEOUT",
-        message: "RPC submission outcome is unknown; reconcile the transaction hash before retrying.",
-        hint: `Run stellar-agent intent reconcile for transaction ${transactionHash}.`,
-        details: {
-          hash: transactionHash,
-          status: "confirmation_unknown",
-          changedOnChain: "unknown",
-          safeToRetry: false
-        }
-      });
+    } catch {
+      await args.lifecycle?.onSubmission?.({ hash: transactionHash, transport: "rpc", endpoint, status: "transport_unknown" });
+      throw confirmationUnknown(transactionHash, "RPC submission outcome is unknown.");
     }
+    const validResponse = matchesHash(response?.hash, transactionHash) &&
+      ["PENDING", "DUPLICATE", "ERROR", "TRY_AGAIN_LATER"].includes(response.status);
     await args.lifecycle?.onSubmission?.({
       hash: transactionHash,
       transport: "rpc",
       endpoint,
-      status: response.status,
-      detail: { latestLedger: response.latestLedger }
+      status: validResponse ? response.status : "transport_unknown",
+      detail: isLedger(response?.latestLedger) ? { latestLedger: response.latestLedger } : {}
     });
+    if (!validResponse) throw confirmationUnknown(transactionHash, "RPC returned an unexpected submission response.");
     if (response.status === "ERROR") {
       throw new StellarAgentError({
         code: "TRANSACTION_SUBMIT_FAILED",
@@ -925,42 +912,15 @@ export async function submitTransactionXdr(args: { xdr: string; profile?: Networ
         }
       });
     }
-    const finalStatus = await server.pollTransaction(response.hash || transactionHash, {
-      attempts: 30,
-      sleepStrategy: () => 2_000
-    });
-    if (finalStatus.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-      return {
-        hash: finalStatus.txHash || transactionHash,
-        ledger: finalStatus.ledger,
-        successful: true,
-        transport: "rpc"
-      };
+    let result: rpc.Api.GetTransactionResponse;
+    try {
+      result = await server.pollTransaction(transactionHash, { attempts: 30, sleepStrategy: () => 2_000 });
+    } catch {
+      throw confirmationUnknown(transactionHash, "RPC polling failed.");
     }
-    if (finalStatus.status === rpc.Api.GetTransactionStatus.FAILED) {
-      throw new StellarAgentError({
-        code: "TRANSACTION_SUBMIT_FAILED",
-        message: "RPC confirmed that the transaction failed on ledger.",
-        hint: "The sequence and fee may have been consumed; rebuild only after inspecting the result.",
-        details: {
-          hash: transactionHash,
-          ledger: finalStatus.ledger,
-          changedOnChain: true,
-          safeToRetry: false
-        }
-      });
-    }
-    throw new StellarAgentError({
-      code: "TRANSACTION_TIMEOUT",
-      message: "RPC did not confirm the transaction before polling ended.",
-      hint: `Reconcile transaction ${transactionHash} before retrying.`,
-      details: {
-        hash: transactionHash,
-        status: "confirmation_unknown",
-        changedOnChain: "unknown",
-        safeToRetry: false
-      }
-    });
+    const terminal = rpcTerminalResult(result, transactionHash, profile);
+    if (!terminal) throw confirmationUnknown(transactionHash, "RPC did not confirm the submitted transaction.");
+    return submittedResult(terminal, transactionHash, "rpc");
   }
 
   if (!profile.horizonUrl) {
@@ -972,228 +932,171 @@ export async function submitTransactionXdr(args: { xdr: string; profile?: Networ
 
   const fetchImpl = args.fetchImpl ?? fetch;
   let response: Response;
+  let body: string;
   try {
     response = await fetchImpl(`${profile.horizonUrl.replace(/\/$/, "")}/transactions`, {
       method: "POST",
       body: new URLSearchParams({ tx: xdr }),
       signal: AbortSignal.timeout(30_000)
     });
-  } catch (error) {
+    body = await response.text();
+  } catch {
     await args.lifecycle?.onSubmission?.({
       hash: transactionHash,
       transport: "horizon",
       endpoint: profile.horizonUrl,
-      status: "transport_unknown",
-      detail: String(error)
+      status: "transport_unknown"
     });
-    throw new StellarAgentError({
-      code: "TRANSACTION_TIMEOUT",
-      message: "Horizon submission outcome is unknown; reconcile the transaction hash before retrying.",
-      hint: `Run stellar-agent intent reconcile for transaction ${transactionHash}.`,
-      details: { hash: transactionHash, status: "confirmation_unknown", changedOnChain: "unknown", safeToRetry: false }
-    });
+    throw confirmationUnknown(transactionHash, "Horizon submission outcome is unknown.");
   }
-  const body = await response.text();
   const parsed = safeJson(body);
+  const accepted = response.ok && matchesHash(parsed?.hash, transactionHash);
+  const uncertain = response.ok ? !accepted : response.status >= 500 || response.status === 408;
   await args.lifecycle?.onSubmission?.({
-    hash: parsed?.hash ?? transactionHash,
+    hash: transactionHash,
     transport: "horizon",
     endpoint: profile.horizonUrl,
-    status: response.ok ? "accepted" : `http_${response.status}`,
-    detail: parsed ?? body
+    status: uncertain ? "transport_unknown" : accepted ? "accepted" : `http_${response.status}`,
+    detail: { httpStatus: response.status, ...(isLedger(parsed?.ledger) ? { ledger: parsed.ledger } : {}) }
   });
+  if (uncertain) throw confirmationUnknown(transactionHash, "Horizon did not acknowledge the submitted transaction hash.");
   if (!response.ok) {
     throw new StellarAgentError({
       code: "TRANSACTION_SUBMIT_FAILED",
       message: "Signed transaction XDR could not be submitted to Horizon.",
       hint: "Confirm the transaction is signed for the selected network and has not already been submitted.",
       docs: "docs/troubleshooting.md#transaction-timeout",
-      details: parsed ?? body
+      details: {
+        hash: transactionHash,
+        changedOnChain: "unknown",
+        safeToRetry: false,
+        httpStatus: response.status,
+        ...(parsed?.extras?.result_codes ? { resultCodes: parsed.extras.result_codes } : {})
+      }
     });
   }
-  if (!parsed?.hash) {
-    throw new StellarAgentError({
-      code: "TRANSACTION_SUBMIT_FAILED",
-      message: "Horizon accepted the signed transaction response but did not return a transaction hash.",
-      docs: "docs/troubleshooting.md#transaction-timeout",
-      details: parsed ?? body
-    });
+  const result = horizonTerminalResult(parsed, transactionHash);
+  if (result) return submittedResult(result, transactionHash, "horizon");
+
+  // Horizon can acknowledge a hash before the transaction is available for lookup.
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const lookup = await lookupHorizon(profile.horizonUrl, transactionHash, fetchImpl);
+    if (lookup === "unknown") break;
+    if (lookup !== "not_found") return submittedResult(lookup, transactionHash, "horizon");
+    await sleep(2_000);
   }
-  if (parsed.successful === false) {
-    throw new StellarAgentError({
-      code: "TRANSACTION_SUBMIT_FAILED",
-      message: "Signed transaction was submitted but Horizon marked it unsuccessful.",
-      hint: "Inspect the transaction result codes and retry only if the transaction hash is known.",
-      docs: "docs/troubleshooting.md#transaction-timeout",
-      details: parsed
-    });
+  throw confirmationUnknown(transactionHash, "Horizon did not confirm the submitted transaction.");
+}
+
+function confirmationUnknown(hash: string, message: string): StellarAgentError {
+  return new StellarAgentError({
+    code: "TRANSACTION_TIMEOUT",
+    message,
+    hint: `Reconcile transaction ${hash} before retrying.`,
+    docs: "docs/troubleshooting.md#transaction-timeout",
+    details: { hash, status: "confirmation_unknown", changedOnChain: "unknown", safeToRetry: false }
+  });
+}
+
+function matchesHash(value: unknown, hash: string): boolean {
+  return typeof value === "string" && value.toLowerCase() === hash.toLowerCase();
+}
+
+function isLedger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 0xffffffff;
+}
+
+interface TerminalResult {
+  ledger: number;
+  successful: boolean;
+  feeCharged?: string;
+}
+
+function rpcTerminalResult(result: rpc.Api.GetTransactionResponse, hash: string, profile: NetworkProfile): TerminalResult | undefined {
+  if (result?.status !== rpc.Api.GetTransactionStatus.SUCCESS && result?.status !== rpc.Api.GetTransactionStatus.FAILED) return;
+  if (!matchesHash(result.txHash, hash) || !isLedger(result.ledger)) return;
+  // SDK 17 populates txHash from the query. Verify the actual envelope on the selected network.
+  try {
+    const transaction = TransactionBuilder.fromXdr(result.envelopeXdr, profile.networkPassphrase);
+    if (!matchesHash(Buffer.from(transaction.hash()).toString("hex"), hash)) return;
+  } catch {
+    return;
   }
-  if (parsed.ledger === undefined || parsed.successful === undefined) {
-    return confirmSubmittedTransaction({
-      hash: parsed.hash,
-      profile,
-      fetchImpl
-    });
-  }
+  return { ledger: result.ledger, successful: result.status === rpc.Api.GetTransactionStatus.SUCCESS };
+}
+
+function horizonTerminalResult(result: unknown, hash: string): TerminalResult | undefined {
+  if (!result || typeof result !== "object") return;
+  const record = result as Record<string, unknown>;
+  if (!matchesHash(record.hash, hash) || !isLedger(record.ledger) || typeof record.successful !== "boolean") return;
   return {
-    hash: parsed?.hash,
-    ledger: parsed?.ledger,
-    successful: parsed?.successful ?? true,
-    feeCharged: parsed?.fee_charged?.toString(),
-    transport: "horizon"
+    ledger: record.ledger,
+    successful: record.successful,
+    ...(typeof record.fee_charged === "string" || typeof record.fee_charged === "number" ? { feeCharged: String(record.fee_charged) } : {})
   };
 }
 
-async function confirmSubmittedTransaction(args: { hash: string; profile: NetworkProfile; fetchImpl: typeof fetch }): Promise<SubmittedTransaction> {
-  const horizonUrl = args.profile.horizonUrl?.replace(/\/$/, "");
-  if (!horizonUrl) {
+async function lookupHorizon(url: string, hash: string, fetchImpl: typeof fetch): Promise<TerminalResult | "not_found" | "unknown"> {
+  try {
+    const response = await fetchImpl(`${url.replace(/\/$/, "")}/transactions/${hash}`, { signal: AbortSignal.timeout(15_000) });
+    if (response.status === 404) return "not_found";
+    if (!response.ok) return "unknown";
+    return horizonTerminalResult(await response.json(), hash) ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function submittedResult(result: TerminalResult, hash: string, transport: "rpc" | "horizon"): SubmittedTransaction {
+  if (!result.successful) {
     throw new StellarAgentError({
-      code: "HORIZON_UNAVAILABLE",
-      message: "Horizon is not configured for transaction confirmation.",
-      docs: "docs/troubleshooting.md#rpc-or-horizon-unavailable"
+      code: "TRANSACTION_SUBMIT_FAILED",
+      message: "The transaction failed on ledger.",
+      hint: "The sequence and fee may have been consumed. Inspect the result before rebuilding.",
+      details: { hash, ledger: result.ledger, changedOnChain: true, safeToRetry: false }
     });
   }
-  const deadline = Date.now() + 60_000;
-  let lastStatus: number | undefined;
-  while (Date.now() < deadline) {
-    const response = await args.fetchImpl(`${horizonUrl}/transactions/${args.hash}`, {
-      signal: AbortSignal.timeout(15_000)
-    });
-    lastStatus = response.status;
-    if (response.status === 404) {
-      await sleep(2_000);
-      continue;
-    }
-    const body = await response.text();
-    const parsed = safeJson(body);
-    if (!response.ok) {
-      throw new StellarAgentError({
-        code: "LEDGER_LOOKUP_FAILED",
-        message: "Could not confirm submitted transaction on Horizon.",
-        docs: "docs/troubleshooting.md#transaction-timeout",
-        details: parsed ?? body
-      });
-    }
-    if (parsed?.successful === false) {
-      throw new StellarAgentError({
-        code: "TRANSACTION_SUBMIT_FAILED",
-        message: "Submitted transaction was confirmed unsuccessful.",
-        hint: "Inspect the transaction result codes before retrying.",
-        docs: "docs/troubleshooting.md#transaction-timeout",
-        details: parsed
-      });
-    }
-    return {
-      hash: parsed?.hash ?? args.hash,
-      ledger: parsed?.ledger,
-      successful: parsed?.successful ?? true,
-      feeCharged: parsed?.fee_charged?.toString(),
-      transport: "horizon"
-    };
-  }
-  throw new StellarAgentError({
-    code: "TRANSACTION_TIMEOUT",
-    message: "Submitted transaction was not confirmed before the timeout.",
-    hint: `Check the transaction hash ${args.hash} on the selected Horizon endpoint before retrying.`,
-    docs: "docs/troubleshooting.md#transaction-timeout",
-    details: { hash: args.hash, lastStatus }
-  });
+  return { ...result, hash, transport };
 }
 
 export async function reconcileTransaction(args: { hash: string; profile?: NetworkProfile; rpcServer?: Pick<rpc.Server, "getTransaction">; fetchImpl?: typeof fetch }): Promise<TransactionReconciliation> {
   const profile = args.profile ?? TESTNET_PROFILE;
-  if (!/^[a-f0-9]{64}$/i.test(args.hash)) {
+  const hash = args.hash;
+  if (!/^[a-f0-9]{64}$/i.test(hash)) {
     throw new StellarAgentError({
       code: "INVALID_INPUT",
       message: "Transaction hash must be 64 hexadecimal characters."
     });
   }
+  let transport: TransactionReconciliation["transport"] = "horizon";
+  let outcome: TerminalResult | "unknown" | "not_found" = "unknown";
   if (profile.rpcUrl || args.rpcServer) {
+    transport = "rpc";
     try {
-      const server = args.rpcServer ?? new rpc.Server(profile.rpcUrl!);
-      const result = await server.getTransaction(args.hash);
-      if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-        return {
-          hash: args.hash,
-          status: "confirmed",
-          changedOnChain: true,
-          safeToRetry: false,
-          ledger: result.ledger,
-          transport: "rpc"
-        };
-      }
-      if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
-        return {
-          hash: args.hash,
-          status: "failed",
-          changedOnChain: true,
-          safeToRetry: false,
-          ledger: result.ledger,
-          transport: "rpc"
-        };
-      }
-      if (!profile.horizonUrl) {
-        return {
-          hash: args.hash,
-          status: "not_found",
-          changedOnChain: "unknown",
-          safeToRetry: false,
-          transport: "rpc"
-        };
-      }
-    } catch (error) {
-      if (!profile.horizonUrl) {
-        return {
-          hash: args.hash,
-          status: "unknown",
-          changedOnChain: "unknown",
-          safeToRetry: false,
-          transport: "rpc",
-          detail: String(error)
-        };
-      }
+      const server = args.rpcServer ?? new rpc.Server(profile.rpcUrl!, { timeout: 15_000 });
+      const result = await server.getTransaction(hash);
+      outcome = result.status === rpc.Api.GetTransactionStatus.NOT_FOUND
+        ? "not_found"
+        : rpcTerminalResult(result, hash, profile) ?? "unknown";
+    } catch {
+      outcome = "unknown";
     }
   }
-  if (!profile.horizonUrl) {
-    return {
-      hash: args.hash,
-      status: "unknown",
-      changedOnChain: "unknown",
-      safeToRetry: false,
-      transport: "horizon"
-    };
+  if (typeof outcome === "string" && profile.horizonUrl) {
+    transport = "horizon";
+    outcome = await lookupHorizon(profile.horizonUrl, hash, args.fetchImpl ?? fetch);
   }
-  const response = await (args.fetchImpl ?? fetch)(`${profile.horizonUrl.replace(/\/$/, "")}/transactions/${args.hash}`, {
-    signal: AbortSignal.timeout(15_000)
-  });
-  if (response.status === 404) {
-    return {
-      hash: args.hash,
-      status: "not_found",
-      changedOnChain: "unknown",
-      safeToRetry: false,
-      transport: "horizon"
-    };
-  }
-  const body = await response.text();
-  const parsed = safeJson(body);
-  if (!response.ok) {
-    return {
-      hash: args.hash,
-      status: "unknown",
-      changedOnChain: "unknown",
-      safeToRetry: false,
-      transport: "horizon",
-      detail: parsed ?? body
-    };
+  if (typeof outcome === "string") {
+    return { hash, status: outcome, changedOnChain: "unknown", safeToRetry: false, transport };
   }
   return {
-    hash: args.hash,
-    status: parsed?.successful === false ? "failed" : "confirmed",
+    hash,
+    status: outcome.successful ? "confirmed" : "failed",
     changedOnChain: true,
     safeToRetry: false,
-    ledger: parsed?.ledger,
-    transport: "horizon"
+    ledger: outcome.ledger,
+    transport
   };
 }
 
@@ -1638,7 +1541,7 @@ async function submitOperation(args: { source: TestnetWallet | SigningWallet; op
     });
     return {
       hash: result.hash,
-      successful: result.successful ?? true,
+      successful: result.successful,
       ...(result.ledger === undefined ? {} : { ledger: result.ledger }),
       ...(result.feeCharged === undefined ? {} : { feeCharged: result.feeCharged }),
       feeBid: fee.transactionFee,

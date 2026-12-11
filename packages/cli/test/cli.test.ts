@@ -1,6 +1,6 @@
 import { EXIT_CODES, createDefaultConfig } from "@stellar-agent/core";
 import { createTransactionXdrApprovalRequest, decideApprovalRequest, readApprovalRequest } from "@stellar-agent/freighter-bridge";
-import { writeReceipt } from "@stellar-agent/ledger-logger";
+import { activeSpendReservations, createExecutionIntent, spendHistoryFromReceipts, transitionExecutionIntent, writeReceipt } from "@stellar-agent/ledger-logger";
 import { DEFAULT_MAINNET_POLICY, DEFAULT_TESTNET_POLICY, policyToYaml } from "@stellar-agent/policy";
 import { ensureWallet } from "@stellar-agent/testnet-suite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -439,6 +439,8 @@ describe("CLI contract receipts", () => {
   });
 
   it("submits externally signed Mainnet XDR only with explicit real-funds flags and writes a receipt", async () => {
+    const signedXdr = signedPaymentXdrFixture();
+    const transactionHash = hashXdr(signedXdr, Networks.PUBLIC);
     const { configPath } = await createCliFixture(
       {
         stdout: `${contractId}\n`,
@@ -457,7 +459,7 @@ describe("CLI contract receipts", () => {
       )
     );
 
-    const output = await runCli(["--config", configPath, "--profile", "mainnet", "--json", "tx", "submit-xdr", "--xdr", signedPaymentXdrFixture(), "--allow-real-funds", "--i-understand-real-funds"]);
+    const output = await runCli(["--config", configPath, "--profile", "mainnet", "--json", "tx", "submit-xdr", "--xdr", signedXdr, "--allow-real-funds", "--i-understand-real-funds"]);
 
     expect(fetchSpy).toHaveBeenCalledWith("https://horizon.stellar.org/transactions", expect.objectContaining({ method: "POST" }));
     expect(output).toMatchObject({
@@ -519,6 +521,7 @@ describe("CLI contract receipts", () => {
       signerPublicKey,
       signedTransactionXdr: signedXdr
     });
+    const transactionHash = hashXdr(signedXdr, Networks.PUBLIC);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
       String(input).includes("/accounts/")
         ? new Response(JSON.stringify({ signers: [{ key: signerPublicKey, weight: 1, type: "ed25519_public_key" }], thresholds: { med_threshold: 1 } }))
@@ -885,7 +888,14 @@ describe("CLI contract receipts", () => {
       response.setHeader("content-type", "application/json");
       if (request.url?.startsWith("/fee_stats")) response.end(JSON.stringify({ fee_charged: { p50: "100", p70: "100", p90: "100", p95: "100", p99: "100" } }));
       else if (request.url?.startsWith("/accounts/")) response.end(JSON.stringify(accountFixture(request.url.split("/").at(-1)!)));
-      else if (request.url === "/transactions") response.end(JSON.stringify({ hash: transactionHash, ledger: 123, successful: true, fee_charged: "100" }));
+      else if (request.url === "/transactions") {
+        let body = "";
+        request.on("data", (chunk) => { body += chunk; });
+        request.on("end", () => {
+          const hash = hashXdr(new URLSearchParams(body).get("tx")!, Networks.TESTNET);
+          response.end(JSON.stringify({ hash, ledger: 123, successful: true, fee_charged: "100" }));
+        });
+      }
       else if (request.url === "/") {
         let body = "";
         request.on("data", (chunk) => { body += chunk; });
@@ -911,6 +921,41 @@ describe("CLI contract receipts", () => {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
     expect(await readdir(config.storage.intentsDir)).toContain(`${intentId}.json`);
+  });
+
+  it.each(["reconcile", "resume"])("keeps spend accounted for across intent %s", async (command) => {
+    const { configPath, config } = await createCliFixture({ stdout: "", stderr: "" });
+    config.profiles.testnet.rpcUrl = null;
+    await writeFile(configPath, stringify(config));
+    const source = Keypair.random().publicKey();
+    const destination = Keypair.random().publicKey();
+    const { intentsDir, receiptsDir } = config.storage;
+    const { intent } = await createExecutionIntent(intentsDir, {
+      command: "pay send", profile: "testnet", networkPassphrase: Networks.TESTNET, realFunds: false,
+      operation: { type: "payment", source, destination, asset: "XLM", amount: "2" },
+      spendReservation: { asset: "XLM", amount: "2", destination, domain: "example.org" }
+    });
+    await transitionExecutionIntent(intentsDir, intent.id, "approved");
+    await transitionExecutionIntent(intentsDir, intent.id, "signed", {
+      transaction: { hash: transactionHash, expiresAt: "2020-01-01T00:00:00Z" }
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockImplementation(async () => Response.json({ hash: transactionHash, ledger: 123, successful: true }));
+    const run = () => runCli(["--config", configPath, "--json", "intent", command, intent.id]);
+    expect(await run()).toMatchObject({
+      data: { intent: { status: "confirmation_unknown" }, nextActions: ["intent.reconcile"] },
+      continuation: { safeToRetry: false, changedOnChain: "unknown" }
+    });
+    expect(await activeSpendReservations(intentsDir)).toMatchObject([{ amount: "2" }]);
+    const confirmed = await run();
+    expect(confirmed).toMatchObject({ data: { intent: { status: "confirmed", receiptPath: expect.any(String) } } });
+    expect(await activeSpendReservations(intentsDir)).toEqual([]);
+    expect((await run()).data.intent.receiptPath).toBe(confirmed.data.intent.receiptPath);
+    expect(await spendHistoryFromReceipts(receiptsDir, { profile: "testnet", asset: "XLM" })).toMatchObject({
+      dailyTotal: "2.0000000", monthlyTotal: "2.0000000", knownRecipients: [destination], knownDomains: ["example.org"]
+    });
+    for (const [, init] of fetchSpy.mock.calls) expect(init?.method ?? "GET").toBe("GET");
   });
 
   it("initializes local policies under a local-specific filename", async () => {
@@ -1245,11 +1290,13 @@ describe("CLI contract receipts", () => {
     const destination = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
     const previousSecret = process.env.STELLAR_AGENT_TEST_SECRET;
     process.env.STELLAR_AGENT_TEST_SECRET = signer.secret();
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: string | URL | Request) => {
+    let transactionHash: string | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
       const url = input.toString();
       if (url.includes("/accounts/")) return new Response(JSON.stringify(accountFixture(signer.publicKey())));
       if (url.includes("/fee_stats")) return new Response(JSON.stringify({ last_ledger_base_fee: "100" }));
       if (url.includes("/transactions")) {
+        transactionHash = hashXdr(new URLSearchParams(String(init?.body)).get("tx")!, Networks.PUBLIC);
         return new Response(
           JSON.stringify({
             hash: transactionHash,
@@ -1969,6 +2016,10 @@ function isCommanderVersionExit(error: unknown): boolean {
 
 function escapeSingleQuotedShell(value: string): string {
   return value.replaceAll("'", "'\\''");
+}
+
+function hashXdr(xdr: string, network: string): string {
+  return Buffer.from(TransactionBuilder.fromXdr(xdr, network).hash()).toString("hex");
 }
 
 function signedPaymentXdrFixture(): string {
